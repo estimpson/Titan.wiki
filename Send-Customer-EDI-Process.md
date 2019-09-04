@@ -96,7 +96,7 @@ If there is any shipper to send, call usp_CustomerEDI_SendShipNotices
 ### 4.1. begin try..end try block..catch
 This code block is wrapped in a begin try..end try because of the potential for data related issues during generation of XML. 
 
-### 4.1.1 Call usp_XMLShipNotice_GetShipNoticeXML
+### 4.1.1. Call usp_XMLShipNotice_GetShipNoticeXML
 This procedure calls the root data function and returns XML if it succeeds, throws an exception if it fails.
 
 	execute
@@ -109,7 +109,7 @@ This procedure calls the root data function and returns XML if it succeeds, thro
 	,	@TranDT = @TranDT out
 	,	@Result = @ProcResult out
 
-### 4.1.2 Call usp_CreateCustomerOutboundFile
+### 4.1.2. Call usp_CreateCustomerOutboundFile
 Create xml file in the file table in the outbound folder.
 
 	execute
@@ -121,7 +121,7 @@ Create xml file in the file table in the outbound folder.
 	,	@Result = @ProcResult out
 
 ## usp_CreateCustomerOutboundFile
-### 4.1.2.1 Call usp_NewFile
+### 4.1.2.1. Call usp_NewFile
 Create new file.
 
 	execute @ProcReturn = FxEDI.RAWEDIDATA_FS.usp_NewFile
@@ -134,7 +134,7 @@ Create new file.
 		,	@Debug = @cDebug
 		,	@DebugMsg = @cDebugMsg out
 
-### 4.1.2.2 Create CustomerEDI_GenerationLog
+### 4.1.2.2. Create CustomerEDI_GenerationLog
 
 	insert
 		dbo.CustomerEDI_GenerationLog
@@ -159,7 +159,7 @@ Create new file.
 	where
 		red.stream_id = @newStreamID
 
-### 4.1.3 Track generated file
+### 4.1.3. Track generated file
 
 	update
 		@PendingShipNotices
@@ -167,7 +167,7 @@ Create new file.
 	where
 		ShipperID = @ShipperID
 
-### 4.2 ..catch
+### 4.2. ..catch
 
 	begin catch
 				
@@ -205,7 +205,10 @@ As long as one file was successfully created and is ready to send, send it(them)
 	end
 
 ## usp_SendCustomerEDI
-### 5.1. Create FTP log header
+### 5.1. begin try..end try block..catch
+This code block is wrapped in a begin try..end try because if it fails all files are sent to the error folder.
+
+### 5.1.1. Create FTP log header
 
 	insert
 		FTP.LogHeaders
@@ -216,7 +219,7 @@ As long as one file was successfully created and is ready to send, send it(them)
 		Type = 2
 	,	Description = 'Send Customer EDI.'
 
-### 5.2. Validate "In Process" folder
+### 5.1.2. Validate "In Process" folder
 The in process folder must be empty so if any files are in the folder, log and move them to error folder.
 
 	if	exists
@@ -257,7 +260,7 @@ The in process folder must be empty so if any files are in the folder, log and m
 			,	@Result = @ProcResult out
 	end
 
-### 5.3 Move "Staging" to "In Process" folder
+### 5.1.3. Move files in "Staging" to "In Process" folder
 
 	execute
 		@ProcReturn = RAWEDIDATA_FS.usp_FileMove
@@ -268,7 +271,7 @@ The in process folder must be empty so if any files are in the folder, log and m
 		,   @TranDT = @TranDT out
 		,	@Result = @ProcResult out
 
-### 5.4 Update CustomerEDI_GenerationLog and create FTP log detail
+### 5.1.4. Update CustomerEDI_GenerationLog and create FTP log detail
 
 	update
 		cegl
@@ -299,7 +302,7 @@ The in process folder must be empty so if any files are in the folder, log and m
 	,	Command = 'Output Customer EDI Queue'
 	,	CommandOutput = @outboundFileList
 
-### 5.5. Perform FTP and create FTP log detail.
+### 5.1.5. Perform FTP and create FTP log detail.
 > * **_This step has a direct reference to the client's Server Name, SQL Server Instance name._**
 > > * **_This step could be modified use data-driven mapping._**
 > * **_This step needs to be modified to redirect to the secondary FTP site for failover._**
@@ -331,7 +334,7 @@ The in process folder must be empty so if any files are in the folder, log and m
 	,	Command = @command
 	,	CommandOutput = @commandOutput
 
-### 5.6 Check for known error conditions.
+### 5.1.6. Check for known error conditions.
 Previously scouted error conditions can be added that allow the procedure to throw an exception if FTP failed.
 > * **_This step could be modified to handle retries._**
 > * **_This step could be modified to redirect to the secondary FTP site for failover._**
@@ -352,3 +355,97 @@ Previously scouted error conditions can be added that allow the procedure to thr
 		raiserror ('Error encountered in %s.  Timeout.  ProcReturn: %d while calling %s', 16, 1, @ProcName, @ProcReturn, @CallProcName)
 	end
 	
+### 5.7. Move files in "In Process" to "Sent" folder
+
+	execute
+		@ProcReturn = RAWEDIDATA_FS.usp_FileMove
+			@FromFolder = @inProcessFolder
+		,   @ToFolder = @sentFolder
+		,   @FileNamePattern = '%'
+		,	@TranDT = @TranDT out
+		,	@Result = @ProcResult out
+
+### 5.1.8. Update CustomerEDI_GenerationLog
+
+	update
+		cegl
+	set	CurrentFilePath = redOutboundFiles.file_stream.GetFileNamespacePath()
+	,	Status = 1
+	,	cegl.FileSendDT = @TranDT
+	from
+		FX.CustomerEDI_GenerationLog cegl
+		join dbo.RawEDIData redOutboundFolder
+			join dbo.RawEDIData redOutboundFiles
+				on redOutboundFiles.parent_path_locator = redOutboundFolder.path_locator
+				and redOutboundFiles.is_directory = 0
+				and redOutboundFiles.name like @moveFilePrefix + @SendFileNamePattern
+			on redOutboundFiles.stream_id = cegl.FileStreamID
+	where
+		redOutboundFolder.is_directory = 1
+		and redOutboundFolder.file_stream.GetFileNamespacePath() = @sentFolder
+
+### 5.2. ..catch
+Move all files to the error folder and update CustomerEDI_GenerationLog.  Error is re-raised so that calling procedure is notified.
+
+	begin catch
+				
+		execute
+			@ProcReturn = RAWEDIDATA_FS.usp_FileMove
+				@FromFolder = @inProcessFolder
+			,   @ToFolder = @errorFolder
+			,   @FileNamePattern = '%'
+			,	@TranDT = @TranDT out
+			,	@Result = @ProcResult out
+
+		update
+			cegl
+		set	CurrentFilePath = redOutboundFiles.file_stream.GetFileNamespacePath()
+		,	Status = -1
+		from
+			FX.CustomerEDI_GenerationLog cegl
+			join dbo.RawEDIData redOutboundFolder
+				join dbo.RawEDIData redOutboundFiles
+					on redOutboundFiles.parent_path_locator = redOutboundFolder.path_locator
+					and redOutboundFiles.is_directory = 0
+					and redOutboundFiles.name like @moveFilePrefix + @SendFileNamePattern
+				on redOutboundFiles.stream_id = cegl.FileStreamID
+		where
+			redOutboundFolder.is_directory = 1
+			and redOutboundFolder.file_stream.GetFileNamespacePath() = @errorFolder
+	
+		raiserror(@errorMessage, @errorSeverity, @errorState)
+	end catch
+
+### 6. Mark shippers as EDI Sent.
+> * **_This step can only be reached if FTP succeeded or error wasn't detected in 5.1.6._**
+
+### 6.1. Start a transaction.
+We previously had no transaction since it is impossible to rollback FTP.
+
+	set @TranCount = @@TranCount
+	if @TranCount = 0 begin
+		begin tran @ProcName
+	end
+	else begin
+		save tran @ProcName
+	end
+	set @TranDT = coalesce(@TranDT, getdate())
+
+### 6.1.1. Set shipper status.
+
+	update
+		s
+	set	
+		s.status = 'Z'
+	from
+		dbo.shipper s
+		join @PendingShipNotices psn
+			on psn.ShipperID = s.id
+			and psn.FileGenerated = 1
+	where
+		s.status != 'Z'
+
+### 6.2. End transaction.
+	commit tran @ProcName
+
+# Finished
