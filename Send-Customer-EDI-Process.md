@@ -23,7 +23,7 @@ Get a list of the shippers that need to be sent.
 					) s
 			)
 
-### 1. Call usp_CustomerEDI_SendShipNotices (conditionally)
+### 2. Call usp_CustomerEDI_SendShipNotices (conditionally)
 If there is any shipper to send, call usp_CustomerEDI_SendShipNotices
 	if	@ShipperList > ''
 		begin
