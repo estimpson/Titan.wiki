@@ -179,3 +179,176 @@ Create new file.
 
 	end catch
 
+### 5. Call usp_SendCustomerEDI (conditionally)
+As long as one file was successfully created and is ready to send, send it(them).
+
+	if	exists
+		(	select
+				*
+			from
+				@PendingShipNotices psn
+			where
+				psn.FileGenerated = 1
+		)
+	begin
+
+		--- <Call>	
+		set @CallProcName = 'FxEDI.FTP.usp_SendCustomerEDI'
+		execute
+			@ProcReturn = FxEDI.FTP.usp_SendCustomerEDI
+			@SendFileFromFolderRoot = '\RawEDIData\CustomerEDI\OutBound'
+		,	@SendFileNamePattern = '%[0-9][0-9][0-9][0-9][0-9].xml'
+		,	@TranDT = @TranDT out
+		,	@Result = @ProcResult out
+		,	@Debug = @cDebug
+		,	@DebugMsg = @cDebugMsg out
+	end
+
+## usp_SendCustomerEDI
+### 5.1. Create FTP log header
+
+	insert
+		FTP.LogHeaders
+	(	Type
+	,	Description
+	)
+	select
+		Type = 2
+	,	Description = 'Send Customer EDI.'
+
+### 5.2. Validate "In Process" folder
+The in process folder must be empty so if any files are in the folder, log and move them to error folder.
+
+	if	exists
+		(	select
+				*
+			from
+				dbo.RawEDIData redInboundFolder
+				join dbo.RawEDIData redFiles
+					on redFiles.parent_path_locator = redInboundFolder.path_locator
+					and redFiles.is_directory = 0
+			where
+				redInboundFolder.is_directory = 1
+				and redInboundFolder.file_stream.GetFileNamespacePath() = @inProcessFolder
+		)
+	begin
+		insert
+			FTP.LogDetails
+		(	FLHRowID
+		,	Line
+		,	Command
+		,	CommandOutput
+		)
+		select
+			FLHRowID = @ftpLogID
+		,	Line = -1
+		,	Command = 'Input Queue not empty.'
+		,	CommandOutput = 'Input Queue not empty.'
+			
+		--- <Call>
+		set	@CallProcName = 'RAWEDIDATA_FS.usp_FileMove'
+		execute
+			@ProcReturn = RAWEDIDATA_FS.usp_FileMove
+				@FromFolder = @inProcessFolder
+			,   @ToFolder = @errorFolder
+			,   @FileNamePattern = '%'
+			,	@FileAppendPrefix = @moveFilePrefix
+			,	@TranDT = @TranDT out
+			,	@Result = @ProcResult out
+	end
+
+### 5.3 Move "Staging" to "In Process" folder
+
+	execute
+		@ProcReturn = RAWEDIDATA_FS.usp_FileMove
+			@FromFolder = @stagingFolder
+		,   @ToFolder = @inProcessFolder
+		,   @FileNamePattern = @SendFileNamePattern
+		,   @FileAppendPrefix = @moveFilePrefix
+		,   @TranDT = @TranDT out
+		,	@Result = @ProcResult out
+
+### 5.4 Update CustomerEDI_GenerationLog and create FTP log detail
+
+	update
+		cegl
+	set	CurrentFilePath = redOutboundFiles.file_stream.GetFileNamespacePath()
+	,	Status = 100
+	from
+		FX.CustomerEDI_GenerationLog cegl
+		join dbo.RawEDIData redOutboundFolder
+			join dbo.RawEDIData redOutboundFiles
+				on redOutboundFiles.parent_path_locator = redOutboundFolder.path_locator
+				and redOutboundFiles.is_directory = 0
+				and redOutboundFiles.name like @moveFilePrefix + @SendFileNamePattern
+			on redOutboundFiles.stream_id = cegl.FileStreamID
+	where
+		redOutboundFolder.is_directory = 1
+		and redOutboundFolder.file_stream.GetFileNamespacePath() = @inProcessFolder
+
+	insert
+		FTP.LogDetails
+	(	FLHRowID
+	,	Line
+	,	Command
+	,	CommandOutput
+	)
+	select
+		FLHRowID = @ftpLogID
+	,	Line = 1
+	,	Command = 'Output Customer EDI Queue'
+	,	CommandOutput = @outboundFileList
+
+### 5.5. Perform FTP and create FTP log detail.
+> * **_This step has a direct reference to the client's Server Name, SQL Server Instance name._**
+> > * **_This step could be modified use data-driven mapping._**
+> * **_This step needs to be modified to redirect to the secondary FTP site for failover._**
+
+	declare
+		@command varchar(8000) = '\\tterp\MSSQLSERVER\FxEDI\RawEDIData\CustomerEDI\FTPCommands\SendOutbound_v2.cmd'
+	,	@commandOutput varchar(max)
+			
+	execute as login = 'sa'
+
+	execute EDI.usp_CommandShell_Execute
+			@Command = @command
+		,	@CommandOutput = @commandOutput out
+		,	@TranDT = @TranDT out
+		,	@Result = @Result out
+
+	revert
+
+	insert
+		FTP.LogDetails
+	(	FLHRowID
+	,	Line
+	,	Command
+	,	CommandOutput
+	)
+	select
+		FLHRowID = @ftpLogID
+	,	Line = 2
+	,	Command = @command
+	,	CommandOutput = @commandOutput
+
+### 5.6 Check for known error conditions.
+Previously scouted error conditions can be added that allow the procedure to throw an exception if FTP failed.
+> * **_This step could be modified to handle retries._**
+> * **_This step could be modified to redirect to the secondary FTP site for failover._**
+> * **_This step could be modified use data-driven rules._**
+
+	if	@CommandOutput like '%Unknown host%'
+	begin
+		raiserror ('Error encountered in %s.  Unknown host.  ProcReturn: %d while calling %s', 16, 1, @ProcName, @ProcReturn, @CallProcName)
+	end
+
+	if	@CommandOutput like '%Connection failed.%'
+	begin
+		raiserror ('Error encountered in %s.  Not connected.  ProcReturn: %d while calling %s', 16, 1, @ProcName, @ProcReturn, @CallProcName)
+	end
+
+	if	@CommandOutput not like '%No session.%'
+	begin
+		raiserror ('Error encountered in %s.  Timeout.  ProcReturn: %d while calling %s', 16, 1, @ProcName, @ProcReturn, @CallProcName)
+	end
+	
