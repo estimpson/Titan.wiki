@@ -1,6 +1,7 @@
 # Send 856/DESADV to iConnect
 ## MSDB Job Step 1
-### Get a list of the shippers that need to be sent.
+###1. List of shippers
+Get a list of the shippers that need to be sent.
 
 	declare
 		@ShipperList varchar(max) =
@@ -22,7 +23,8 @@
 					) s
 			)
 
-### If there is any shipper to send, call usp_CustomerEDI_SendShipNotices
+###1. Call usp_CustomerEDI_SendShipNotices (conditionally)
+If there is any shipper to send, call usp_CustomerEDI_SendShipNotices
 	if	@ShipperList > ''
 		begin
 
@@ -43,3 +45,4 @@
 		,	[@Result] = @Result
 		,	[@DebugMsg] = @DebugMsg
 	end
+
