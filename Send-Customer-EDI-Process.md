@@ -120,6 +120,45 @@ Create xml file in the file table in the outbound folder.
 	,	@TranDT = @TranDT out
 	,	@Result = @ProcResult out
 
+## usp_CreateCustomerOutboundFile
+### 4.1.2.1 Call usp_NewFile
+Create new file.
+
+	execute @ProcReturn = FxEDI.RAWEDIDATA_FS.usp_NewFile
+			@Folder = @outboundFolder
+		,	@FileStream = @fileContents
+		,	@FileName = @newFileName out
+		,	@FileStreamID = @newStreamID out
+		,	@TranDT = @TranDT out
+		,	@Result = @ProcResult out
+		,	@Debug = @cDebug
+		,	@DebugMsg = @cDebugMsg out
+
+### 4.1.2.2 Create CustomerEDI_GenerationLog
+
+	insert
+		dbo.CustomerEDI_GenerationLog
+	(	FileStreamID
+	,	Type
+	,	ShipperID
+	,	XMLShipNotice_FunctionName
+	,	FileGenerationDT
+	,	OriginalFileName
+	,	CurrentFilePath
+	)
+	select
+		FileStreamID = red.stream_id
+	,	Type = 1
+	,	ShipperID = @ShipperID
+	,	XMLShipNotice_FunctionName = @XMLShipNotice_FunctionName
+	,	FileGenerationDT = red.last_write_time
+	,	OriginalFileName = red.name
+	,	CurrentFilePath = red.file_stream.GetFileNamespacePath()
+	from
+		FxEDI.dbo.RawEDIData red
+	where
+		red.stream_id = @newStreamID
+
 ### 4.1.3 Track generated file
 
 	update
